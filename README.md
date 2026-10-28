@@ -17,7 +17,7 @@ This driver should work with any IQS5XX-based trackpad (TPS43 or TPS65).
 - **Three-finger tap** — registered as middle click (`INPUT_BTN_2` / `INPUT_BTN_MIDDLE`). When `three-finger-tap` is not enabled, any multi-finger tap reported by the hardware falls back to two-finger-tap (right-click) behavior.
 - **Press and hold** — registered as continuous left click, i.e. drag.
 - **Two-finger scroll** — modern 'gesture based' two-finger swiping; the dominant axis wins each event so diagonal strokes don't jitter on both axes. Per-axis direction inversion via `invert-scroll-x` / `invert-scroll-y`; speed via `scroll-sensitivity`.
-- **1-finger and 3-finger directional swipes** — send `INPUT_BTN_WEST`/`EAST`/`NORTH`/`SOUTH` events; map them to any keys/actions in your `.overlay` (either or both can be enabled: `swipes` for 1-finger, `three-finger-swipe` for 3-finger only, independently of each other). Three-finger swipe actuations are throttled by `three-finger-swipe-throttle-ms` (default 300 ms, 0 disables) so one continuous motion doesn't fire repeatedly.
+- **1-finger directional swipes** — send `INPUT_BTN_WEST`/`EAST`/`NORTH`/`SOUTH` events; map them to any keys/actions in your `.overlay` (`swipes`).
 - **Pinch-to-zoom** — reported as wheel notches on `INPUT_REL_WHEEL` (same path as two-finger scroll, so a shared scroll scaler shapes the gain); works directly with hosts that zoom on Ctrl+wheel, e.g. Windows Magnifier or a browser at 100%.
 - **Edge drag continuation** — optional lift-and-reposition support at trackpad boundaries: during a drag, lifting a finger inside the edge buffer (`drag-continuation-edge-buffer`) keeps the button held for up to `drag-continuation-timeout-ms` so you can reposition and keep dragging.
 - **Drag-continuation auto-slide** (new) — with `drag-continuation-slide` (requires `drag-continuation`): while dragging with one finger resting nearly still inside the edge buffer, after a dwell of `drag-continuation-slide-dwell-ms` (default 250 ms) the driver injects constant-speed cursor motion away from the trackpad center. A finger counts as still when its per-report absolute movement is at most `drag-continuation-slide-still-px` (default 12). Speed is `drag-continuation-slide-speed` trackpad px/s (default 400, constant, no ramp; minimum effective value 100 px/s). Direction is the vector from pad center toward the resting finger, re-derived every tick, so moving the resting finger within the buffer steers instantly. Lifting the finger falls through to the normal lift-and-reposition continuation — the button stays held for the timeout as usual.
@@ -81,8 +81,8 @@ CONFIG_INPUT_TPS43=y
         single-tap;
         press-and-hold;
         swipes;
-        // three-finger-swipe;                    /* 3-finger swipe only, without enabling 1-finger swipe (optional) */
-        // three-finger-swipe-throttle-ms=<300>;  /* Min ms between 3-finger swipe actuations, 0 disables (optional, default 300) */
+        // three-finger-zoom;                       /* 3-finger vertical slide = zoom wheel (optional) */
+        // three-finger-zoom-gate-px=<24>;           /* Vertical travel before zoom arms (optional, default 24) */
         zoom;
 
         // drag-continuation;                        /* Keep drag alive when lifting in the edge buffer (optional) */
@@ -112,8 +112,8 @@ User-facing behavioral properties (all optional; boolean properties default to o
 | `scroll` | boolean | off | Two-finger dominant-axis scrolling. |
 | `zoom` | boolean | off | Pinch-to-zoom, emitted on `INPUT_REL_WHEEL`. |
 | `swipes` | boolean | off | 1-finger directional swipes → `INPUT_BTN_NORTH/SOUTH/EAST/WEST`. |
-| `three-finger-swipe` | boolean | off | 3-finger-only swipes → `INPUT_BTN_NORTH/SOUTH/EAST/WEST`; independent of `swipes`. |
-| `three-finger-swipe-throttle-ms` | int | 300 | Minimum ms between consecutive 3-finger swipe actuations; 0 disables. |
+| `three-finger-zoom` | boolean | off | 3-finger vertical slide → `INPUT_REL_WHEEL` notches after `three-finger-zoom-gate-px` cumulative travel; horizontal movement does nothing; 3-finger tap unaffected. |
+| `three-finger-zoom-gate-px` | int | 24 | Cumulative vertical travel in px before 3-finger zoom arms. |
 | `drag-continuation` | boolean | off | Edge lift-and-reposition drag continuation. |
 | `drag-continuation-timeout-ms` | int | 600 | Maximum lift time (ms) allowed to reposition during an edge drag. |
 | `drag-continuation-edge-buffer` | int | 80 | Border width in trackpad px defining the edge trigger zone (~8% of the pad at 1024x1024). |

@@ -266,6 +266,8 @@ static void tps43_teardown_session(struct tps43_drv_data *drv_data) {
     drv_data->touch_session_fingers = 0;
     drv_data->prev_num_fingers = 0;
     drv_data->low_speed_damp = false;
+    drv_data->three_f_accum_y = 0;
+    drv_data->three_f_zoom_armed = false;
 }
 
 /**
@@ -409,38 +411,11 @@ done:
     return ret;
 }
 
-/** Common swipe handling for 1 and 3 finger variants */
 static void tps43_handle_swipe(const struct device *dev, uint8_t num_fingers, int16_t rel_x, int16_t rel_y) {
     const struct tps43_config *config = dev->config;
-    struct tps43_drv_data *drv_data = dev->data;
 
-    bool enabled = false;
-
-    if (num_fingers == 3) {
-        if (config->swipes || config->three_finger_swipe) {
-            enabled = true;
-        }
-    }
-
-    if (num_fingers == 1) {
-        if (config->swipes) {
-            enabled = true;
-        }
-    }
-
-    if (!enabled) {
+    if (num_fingers != 1 || !config->swipes) {
         return;
-    }
-
-    // Three-finger swipe is derived from raw movement deltas on every report while
-    // 3 fingers are down, rather than a single hardware-gated gesture event like the
-    // 1-finger swipe. Throttle it so one continuous swipe motion doesn't fire repeatedly.
-    if (num_fingers == 3 && config->three_finger_swipe_throttle_ms > 0) {
-        int64_t now = k_uptime_get();
-        if ((now - drv_data->last_three_finger_swipe_ms) < config->three_finger_swipe_throttle_ms) {
-            return;
-        }
-        drv_data->last_three_finger_swipe_ms = now;
     }
 
     if (rel_x < 0) {
@@ -770,6 +745,14 @@ static void tps43_work_handler(struct k_work *work) {
     int16_t rel_x = (int16_t)((touch_data[5] << 8) | touch_data[6]);
     int16_t rel_y = (int16_t)((touch_data[7] << 8) | touch_data[8]);
 
+    /* 3-finger zoom state machine: disarm whenever this report is not a
+     * 3-finger report, so a 0-delta 3->2 transition clears the accumulator
+     * even though it never reaches the movement block below. */
+    if (num_fingers != 3) {
+        drv_data->three_f_accum_y = 0;
+        drv_data->three_f_zoom_armed = false;
+    }
+
 
     if (config->drag_continuation && num_fingers >= 1) {
         drv_data->last_abs_x = (uint16_t)((touch_data[9] << 8) | touch_data[10]);
@@ -917,8 +900,24 @@ static void tps43_work_handler(struct k_work *work) {
 
     if (rel_x != 0 || rel_y != 0) {
         if (num_fingers == 3) {
-            LOG_DBG("Three-finger movement - checking for swipe");
-            tps43_handle_swipe(dev, num_fingers, rel_x, rel_y);
+            /* 3-finger movement never moves the cursor; if armed, it is a
+             * zoom wheel notch source. */
+            if (config->three_finger_zoom) {
+                drv_data->three_f_accum_y += rel_y; /* signed cumulative, vertical only */
+                int32_t a = drv_data->three_f_accum_y;
+                if (!drv_data->three_f_zoom_armed &&
+                    (a < 0 ? -a : a) >= config->three_finger_zoom_gate_px) {
+                    drv_data->three_f_zoom_armed = true;
+                }
+                if (drv_data->three_f_zoom_armed) {
+                    int16_t wheel = (rel_y * config->scroll_sensitivity) / 100;
+                    if (wheel != 0) {
+                        LOG_DBG("3-finger zoom %d (accum_y=%d)", wheel,
+                                drv_data->three_f_accum_y);
+                        input_report_rel(dev, INPUT_REL_WHEEL, wheel, true, K_FOREVER);
+                    }
+                }
+            }
         } else if (is_scroll_active) {
             // Scroll processing: keep only dominant axis
             if ((rel_x < 0 ? -rel_x : rel_x) > (rel_y < 0 ? -rel_y : rel_y)) {
@@ -991,6 +990,8 @@ static void tps43_work_handler(struct k_work *work) {
     if (num_fingers == 0) {
         drv_data->touch_session_fingers = 0;
         drv_data->low_speed_damp = false;
+        drv_data->three_f_accum_y = 0;
+        drv_data->three_f_zoom_armed = false;
     }
 
     drv_data->prev_num_fingers = num_fingers;
@@ -1037,6 +1038,8 @@ static int tps43_reset_values(const struct device *dev) {
     drv_data->touch_session_fingers = 0;
     drv_data->prev_num_fingers = 0;
     drv_data->low_speed_damp = false;
+    drv_data->three_f_accum_y = 0;
+    drv_data->three_f_zoom_armed = false;
     drv_data->last_abs_x = 0;
     drv_data->last_abs_y = 0;
 
@@ -1090,7 +1093,7 @@ static int tps43_configure_device(const struct device *dev) {
     }
 
     // enable single gestures at hardware level
-    if (config->single_tap || config->press_and_hold || config->swipes || config->three_finger_swipe) {
+    if (config->single_tap || config->press_and_hold || config->swipes) {
         uint8_t single_gestures = 0;
         single_gestures |= config->single_tap ? TPS43_SINGLE_TAP : 0;
         single_gestures |= config->press_and_hold ? TPS43_PRESS_AND_HOLD : 0;
@@ -1976,6 +1979,8 @@ static int tps43_init(const struct device *dev) {
         .drag_button_pressed = false,                                                                \
         .last_abs_x = 0,                                                                             \
         .low_speed_damp = false,                                                                 \
+        .three_f_accum_y = 0,                                                                    \
+        .three_f_zoom_armed = false,                                                             \
         .last_abs_y = 0,                                                                             \
         .slide_pending = false,                                                                        \
         .slide_active = false,                                                                         \
@@ -2005,8 +2010,8 @@ static int tps43_init(const struct device *dev) {
         .scroll = DT_INST_PROP(inst, scroll),                                                        \
         .zoom = DT_INST_PROP(inst, zoom),                                                            \
         .swipes = DT_INST_PROP(inst, swipes),                                                        \
-        .three_finger_swipe = DT_INST_PROP(inst, three_finger_swipe),                                \
-        .three_finger_swipe_throttle_ms = DT_INST_PROP_OR(inst, three_finger_swipe_throttle_ms, 300),\
+        .three_finger_zoom = DT_INST_PROP_OR(inst, three_finger_zoom, false),                       \
+        .three_finger_zoom_gate_px = DT_INST_PROP_OR(inst, three_finger_zoom_gate_px, 24),          \
         .invert_x = DT_INST_PROP(inst, invert_x),                                                    \
         .invert_y = DT_INST_PROP(inst, invert_y),                                                    \
         .switch_xy = DT_INST_PROP(inst, switch_xy),                                                  \

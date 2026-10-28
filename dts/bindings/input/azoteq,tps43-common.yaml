@@ -204,27 +204,25 @@ properties:
       Enable swipe processing. When enabled, tracks swipes as
       INPUT_BTN_NORTH/SOUTH/EAST/WEST.
 
-  three-finger-swipe:
+  three-finger-zoom:
     type: boolean
     required: false
     description: >
-      Enable three-finger-only swipe processing, tracked as
-      INPUT_BTN_NORTH/SOUTH/EAST/WEST.
-      Independent of `swipes`, so a three-finger swipe can be enabled
-      without also enabling single-finger swipe.
+      Enable zoom on a three-finger vertical slide, emitted as
+      `INPUT_REL_WHEEL` notches (same path as two-finger scroll).
+      Horizontal 3-finger movement does nothing. Zoom only arms after the
+      cumulative vertical travel across the 3-finger session reaches
+      `three-finger-zoom-gate-px`, so a three-finger tap (which slides
+      ~0 px) can never fire it. The 3-finger tap gesture is unaffected.
 
-  three-finger-swipe-throttle-ms:
+  three-finger-zoom-gate-px:
     type: int
     required: false
-    default: 300
+    default: 24
     description: >
-      Minimum time in milliseconds between consecutive three-finger swipe
-      actuations.
-      Unlike the single-finger swipe (a single hardware-gated gesture event), a
-      three-finger swipe is derived from raw movement deltas reported on
-      every touch update while 3 fingers are down, so a single
-      continuous swipe motion can otherwise
-      fire the gesture many times in a row. Set to 0 to disable throttling.
+      Cumulative vertical travel in trackpad px a three-finger slide must
+      cover before wheel notches start being emitted. Only used when
+      `three-finger-zoom` is enabled.
 
   switch-xy:
     type: boolean

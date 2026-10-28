@@ -216,8 +216,8 @@ struct tps43_config {
     bool scroll;
     bool zoom;
     bool swipes;
-    bool three_finger_swipe;
-    int16_t three_finger_swipe_throttle_ms;
+    bool three_finger_zoom;
+    int16_t three_finger_zoom_gate_px;
     bool invert_x;
     bool invert_y;
     bool switch_xy;
@@ -296,9 +296,10 @@ struct tps43_drv_data {
     uint16_t slide_prev_abs_y;
     bool suspended;
     bool touching;
-    int64_t last_three_finger_swipe_ms;
     uint8_t touch_session_fingers;
     bool low_speed_damp;   /* precision damping latch, cleared per session */
+    int16_t three_f_accum_y;   /* 3-finger zoom cumulative vertical travel */
+    bool three_f_zoom_armed;   /* gate crossed, emitting wheel notches */
     uint8_t prev_num_fingers;
 
     bool needs_reconfigure; /* latch: chip reset landed while suspended */
