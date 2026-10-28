@@ -948,7 +948,7 @@ static void tps43_work_handler(struct k_work *work) {
             int16_t zoom_delta = (rel_x * config->zoom_sensitivity) / 100;
             if (zoom_delta != 0) {
                 LOG_DBG("Zooming %d, rel_x=%d", zoom_delta, rel_x);
-                input_report_rel(dev, INPUT_REL_MISC, zoom_delta, true, K_FOREVER);
+                input_report_rel(dev, INPUT_REL_WHEEL, zoom_delta, true, K_FOREVER);
             }
             is_zoom_active = false;
         } else {

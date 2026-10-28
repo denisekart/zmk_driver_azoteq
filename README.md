@@ -18,7 +18,7 @@ This driver should work with any IQS5XX-based trackpad (TPS43 or TPS65).
 - **Press and hold** — registered as continuous left click, i.e. drag.
 - **Two-finger scroll** — modern 'gesture based' two-finger swiping; the dominant axis wins each event so diagonal strokes don't jitter on both axes. Per-axis direction inversion via `invert-scroll-x` / `invert-scroll-y`; speed via `scroll-sensitivity`.
 - **1-finger and 3-finger directional swipes** — send `INPUT_BTN_WEST`/`EAST`/`NORTH`/`SOUTH` events; map them to any keys/actions in your `.overlay` (either or both can be enabled: `swipes` for 1-finger, `three-finger-swipe` for 3-finger only, independently of each other). Three-finger swipe actuations are throttled by `three-finger-swipe-throttle-ms` (default 300 ms, 0 disables) so one continuous motion doesn't fire repeatedly.
-- **Pinch-to-zoom** — reported as movement on the `INPUT_REL_MISC` 'wheel'; add dts rules to map this to something your apps understand.
+- **Pinch-to-zoom** — reported as wheel notches on `INPUT_REL_WHEEL` (same path as two-finger scroll, so a shared scroll scaler shapes the gain); works directly with hosts that zoom on Ctrl+wheel, e.g. Windows Magnifier or a browser at 100%.
 - **Edge drag continuation** — optional lift-and-reposition support at trackpad boundaries: during a drag, lifting a finger inside the edge buffer (`drag-continuation-edge-buffer`) keeps the button held for up to `drag-continuation-timeout-ms` so you can reposition and keep dragging.
 - **Drag-continuation auto-slide** (new) — with `drag-continuation-slide` (requires `drag-continuation`): while dragging with one finger resting nearly still inside the edge buffer, after a dwell of `drag-continuation-slide-dwell-ms` (default 250 ms) the driver injects constant-speed cursor motion away from the trackpad center. A finger counts as still when its per-report absolute movement is at most `drag-continuation-slide-still-px` (default 12). Speed is `drag-continuation-slide-speed` trackpad px/s (default 400, constant, no ramp; minimum effective value 100 px/s). Direction is the vector from pad center toward the resting finger, re-derived every tick, so moving the resting finger within the buffer steers instantly. Lifting the finger falls through to the normal lift-and-reposition continuation — the button stays held for the timeout as usual.
 - **Power management** — integrates with ZMK's activity-state system: the pad sleeps when ZMK sleeps, and also when ZMK is idle if `idle-sleep` is set. Chip-level low-power cadence knobs (`report-rate-lp1/lp2`, `timeout-*`) exist for deeper tuning; see the binding YAML.
@@ -110,7 +110,7 @@ User-facing behavioral properties (all optional; boolean properties default to o
 | `three-finger-tap` | boolean | off | Three-finger tap = middle click (`INPUT_BTN_2`); without it, multi-finger taps fall back to two-finger-tap behavior. |
 | `press-and-hold` | boolean | off | Hold = continuous left click (drag). |
 | `scroll` | boolean | off | Two-finger dominant-axis scrolling. |
-| `zoom` | boolean | off | Pinch-to-zoom, emitted on `INPUT_REL_MISC`. |
+| `zoom` | boolean | off | Pinch-to-zoom, emitted on `INPUT_REL_WHEEL`. |
 | `swipes` | boolean | off | 1-finger directional swipes → `INPUT_BTN_NORTH/SOUTH/EAST/WEST`. |
 | `three-finger-swipe` | boolean | off | 3-finger-only swipes → `INPUT_BTN_NORTH/SOUTH/EAST/WEST`; independent of `swipes`. |
 | `three-finger-swipe-throttle-ms` | int | 300 | Minimum ms between consecutive 3-finger swipe actuations; 0 disables. |
