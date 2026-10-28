@@ -228,6 +228,10 @@ struct tps43_config {
     int16_t scroll_sensitivity;
     int16_t zoom_sensitivity;
 
+    bool precision_damp;
+    int16_t precision_damp_slow_px;
+    int16_t precision_damp_release_px;
+
     bool enable_power_management;
     bool idle_sleep;
 
@@ -294,6 +298,7 @@ struct tps43_drv_data {
     bool touching;
     int64_t last_three_finger_swipe_ms;
     uint8_t touch_session_fingers;
+    bool low_speed_damp;   /* precision damping latch, cleared per session */
     uint8_t prev_num_fingers;
 
     bool needs_reconfigure; /* latch: chip reset landed while suspended */

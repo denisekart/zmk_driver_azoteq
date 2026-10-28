@@ -265,6 +265,7 @@ static void tps43_teardown_session(struct tps43_drv_data *drv_data) {
     }
     drv_data->touch_session_fingers = 0;
     drv_data->prev_num_fingers = 0;
+    drv_data->low_speed_damp = false;
 }
 
 /**
@@ -960,6 +961,22 @@ static void tps43_work_handler(struct k_work *work) {
                 int32_t scaled_y = ((int32_t)rel_y * config->sensitivity) / 100;
                 rel_y = (int16_t)CLAMP(scaled_y, INT16_MIN, INT16_MAX);
             }
+            if (config->precision_damp) {
+                /* Post-scaling reported px (== trackpad px at sensitivity=100).
+                 * No ABS macro in this Zephyr base: inline ternary abs. */
+                int32_t mag = (rel_x < 0 ? -(int32_t)rel_x : (int32_t)rel_x) +
+                              (rel_y < 0 ? -(int32_t)rel_y : (int32_t)rel_y);
+                if (!drv_data->low_speed_damp && mag <= config->precision_damp_slow_px) {
+                    drv_data->low_speed_damp = true;
+                } else if (drv_data->low_speed_damp && mag >= config->precision_damp_release_px) {
+                    drv_data->low_speed_damp = false;
+                }
+                if (drv_data->low_speed_damp) {
+                    /* halve, truncating toward 0: ±1..2 px tremor -> 0 */
+                    rel_x = rel_x / 2;
+                    rel_y = rel_y / 2;
+                }
+            }
             LOG_DBG("Sending movement: dx=%d, dy=%d", rel_x, rel_y);
 
             if (rel_x != 0) {
@@ -973,6 +990,7 @@ static void tps43_work_handler(struct k_work *work) {
 
     if (num_fingers == 0) {
         drv_data->touch_session_fingers = 0;
+        drv_data->low_speed_damp = false;
     }
 
     drv_data->prev_num_fingers = num_fingers;
@@ -1018,6 +1036,7 @@ static int tps43_reset_values(const struct device *dev) {
     drv_data->touching = false;
     drv_data->touch_session_fingers = 0;
     drv_data->prev_num_fingers = 0;
+    drv_data->low_speed_damp = false;
     drv_data->last_abs_x = 0;
     drv_data->last_abs_y = 0;
 
@@ -1956,6 +1975,7 @@ static int tps43_init(const struct device *dev) {
         .drag_continuation_active = false,                                                           \
         .drag_button_pressed = false,                                                                \
         .last_abs_x = 0,                                                                             \
+        .low_speed_damp = false,                                                                 \
         .last_abs_y = 0,                                                                             \
         .slide_pending = false,                                                                        \
         .slide_active = false,                                                                         \
@@ -1995,6 +2015,9 @@ static int tps43_init(const struct device *dev) {
         .sensitivity = DT_INST_PROP_OR(inst, sensitivity, 100),                                      \
         .scroll_sensitivity = DT_INST_PROP_OR(inst, scroll_sensitivity, 100),                        \
         .zoom_sensitivity = DT_INST_PROP_OR(inst, zoom_sensitivity, 100),                            \
+        .precision_damp = DT_INST_PROP_OR(inst, precision_damp, false),                           \
+        .precision_damp_slow_px = DT_INST_PROP_OR(inst, precision_damp_slow_px, 4),               \
+        .precision_damp_release_px = DT_INST_PROP_OR(inst, precision_damp_release_px, 6),         \
         .enable_power_management = DT_INST_PROP_OR(inst, enable_power_management, true),             \
         .idle_sleep = DT_INST_PROP_OR(inst, idle_sleep, false),                                      \
         .filter_settings = DT_INST_PROP_OR(inst, filter_settings, 0x0F),                             \

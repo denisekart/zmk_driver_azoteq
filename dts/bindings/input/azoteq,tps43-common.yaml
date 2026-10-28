@@ -507,3 +507,31 @@ properties:
       Sets the minimum duration a finger must be held to trigger a hold gesture.
       Written to the HOLD_TIME register (0x06BD).
       Only written if explicitly set.
+
+  precision-damp:
+    type: boolean
+    required: false
+    description: >
+      Enable low-speed precision damping for normal cursor movement.
+      Reports whose total movement (|dx| + |dy|, after sensitivity scaling)
+      is at or below `precision-damp-slow-px` arm the damping: coordinates
+      are halved (truncating toward zero, so ±1..2 px tremor becomes 0)
+      until a report of at least `precision-damp-release-px` disarms it.
+      Scroll, pinch-zoom and 3-finger zoom are unaffected.
+
+  precision-damp-slow-px:
+    type: int
+    required: false
+    default: 4
+    description: >
+      Total movement in pixels at or below which precision damping engages.
+      Only used when `precision-damp` is enabled.
+
+  precision-damp-release-px:
+    type: int
+    required: false
+    default: 6
+    description: >
+      Total movement in pixels at or above which precision damping
+      disengages (hysteresis against tremor at the threshold).
+      Only used when `precision-damp` is enabled.
