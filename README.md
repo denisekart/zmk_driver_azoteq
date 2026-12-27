@@ -124,9 +124,9 @@ User-facing behavioral properties (all optional; boolean properties default to o
 | `sensitivity` | int | 100 | Touch sensitivity percentage (100 = normal, higher = more sensitive). |
 | `scroll-sensitivity` | int | 100 | Scroll sensitivity percentage. |
 | `zoom-sensitivity` | int | 100 | Zoom sensitivity percentage. |
-| `precision-damp` | boolean | off | Low-speed precision damping for normal cursor movement: reports with \|dx\|+\|dy\| at or below `precision-damp-slow-px` are halved (±1..2 px tremor → 0) until a report of at least `precision-damp-release-px` restores full speed. Scroll/zoom unaffected. |
-| `precision-damp-slow-px` | int | 4 | Movement at or below which damping engages (post-scaling px). |
-| `precision-damp-release-px` | int | 6 | Movement at or above which damping disengages (hysteresis). |
+| `precision-damp` | boolean | off | Low-speed velocity staircase for normal cursor movement: per report, \|dx\|+\|dy\| (post-sensitivity) ≤ 2 px freezes the cursor (tremor, no event), up to `precision-damp-slow-px` gets half gain, up to `precision-damp-release-px` gets 3/4 gain, above runs full speed. Stateless curve — no latch, no release hysteresis. Scroll/zoom unaffected. |
+| `precision-damp-slow-px` | int | 4 | Top of the half-gain band (post-scaling px). |
+| `precision-damp-release-px` | int | 8 | Top of the 3/4-gain band; above it full speed applies. |
 | `switch-xy` | boolean | off | Swap X and Y axes. |
 | `invert-x` | boolean | off | Invert X coordinate values. |
 | `invert-y` | boolean | off | Invert Y coordinate values. |

@@ -297,7 +297,6 @@ struct tps43_drv_data {
     bool suspended;
     bool touching;
     uint8_t touch_session_fingers;
-    bool low_speed_damp;   /* precision damping latch, cleared per session */
     int16_t three_f_accum_y;   /* 3-finger zoom cumulative vertical travel */
     bool three_f_zoom_armed;   /* gate crossed, emitting wheel notches */
     uint8_t prev_num_fingers;

@@ -510,26 +510,30 @@ properties:
     type: boolean
     required: false
     description: >
-      Enable low-speed precision damping for normal cursor movement.
-      Reports whose total movement (|dx| + |dy|, after sensitivity scaling)
-      is at or below `precision-damp-slow-px` arm the damping: coordinates
-      are halved (truncating toward zero, so ±1..2 px tremor becomes 0)
-      until a report of at least `precision-damp-release-px` disarms it.
-      Scroll, pinch-zoom and 3-finger zoom are unaffected.
+      Enable the low-speed velocity staircase for normal cursor movement.
+      Per report, total movement (|dx| + |dy|, after sensitivity scaling)
+      selects a fixed gain: at or below 2 px the cursor freezes (tremor,
+      no event emitted); up to `precision-damp-slow-px` coordinates are
+      halved; up to `precision-damp-release-px` they get 3/4 gain; above,
+      full speed. Stateless: the curve never latches, so slow-downs and
+      speed-ups are handled identically per report. Scroll, pinch-zoom
+      and 3-finger zoom are unaffected.
 
   precision-damp-slow-px:
     type: int
     required: false
     default: 4
     description: >
-      Total movement in pixels at or below which precision damping engages.
+      Top of the half-gain band: total movement in pixels at or below
+      which coordinates are halved (above this, up to
+      `precision-damp-release-px`, they get 3/4 gain).
       Only used when `precision-damp` is enabled.
 
   precision-damp-release-px:
     type: int
     required: false
-    default: 6
+    default: 8
     description: >
-      Total movement in pixels at or above which precision damping
-      disengages (hysteresis against tremor at the threshold).
+      Top of the 3/4-gain band: total movement in pixels at or below
+      which coordinates get 3/4 gain; above it full speed applies.
       Only used when `precision-damp` is enabled.

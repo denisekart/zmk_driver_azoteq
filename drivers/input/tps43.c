@@ -265,7 +265,6 @@ static void tps43_teardown_session(struct tps43_drv_data *drv_data) {
     }
     drv_data->touch_session_fingers = 0;
     drv_data->prev_num_fingers = 0;
-    drv_data->low_speed_damp = false;
     drv_data->three_f_accum_y = 0;
     drv_data->three_f_zoom_armed = false;
 }
@@ -961,19 +960,26 @@ static void tps43_work_handler(struct k_work *work) {
                 rel_y = (int16_t)CLAMP(scaled_y, INT16_MIN, INT16_MAX);
             }
             if (config->precision_damp) {
-                /* Post-scaling reported px (== trackpad px at sensitivity=100).
+                /* Velocity staircase on post-scaling reported px (== trackpad
+                 * px at sensitivity=100): freeze <=2 (tremor: no movement and
+                 * no event), half gain to slow_px, 3/4 gain to release_px,
+                 * full gain above. Stateless by design: output is a monotone
+                 * function of this report's magnitude, so no damp state can
+                 * persist across sessions, suspend or teardown. All divisions
+                 * truncate toward zero, keeping signed magnitudes shrinking.
                  * No ABS macro in this Zephyr base: inline ternary abs. */
                 int32_t mag = (rel_x < 0 ? -(int32_t)rel_x : (int32_t)rel_x) +
                               (rel_y < 0 ? -(int32_t)rel_y : (int32_t)rel_y);
-                if (!drv_data->low_speed_damp && mag <= config->precision_damp_slow_px) {
-                    drv_data->low_speed_damp = true;
-                } else if (drv_data->low_speed_damp && mag >= config->precision_damp_release_px) {
-                    drv_data->low_speed_damp = false;
-                }
-                if (drv_data->low_speed_damp) {
-                    /* halve, truncating toward 0: ±1..2 px tremor -> 0 */
+                if (mag <= 2) {
+                    rel_x = 0;
+                    rel_y = 0;
+                } else if (mag <= config->precision_damp_slow_px) {
                     rel_x = rel_x / 2;
                     rel_y = rel_y / 2;
+                } else if (mag <= config->precision_damp_release_px) {
+                    /* x - x/4 == 3/4 gain, truncating toward zero */
+                    rel_x = rel_x - rel_x / 4;
+                    rel_y = rel_y - rel_y / 4;
                 }
             }
             LOG_DBG("Sending movement: dx=%d, dy=%d", rel_x, rel_y);
@@ -989,7 +995,6 @@ static void tps43_work_handler(struct k_work *work) {
 
     if (num_fingers == 0) {
         drv_data->touch_session_fingers = 0;
-        drv_data->low_speed_damp = false;
         drv_data->three_f_accum_y = 0;
         drv_data->three_f_zoom_armed = false;
     }
@@ -1037,7 +1042,6 @@ static int tps43_reset_values(const struct device *dev) {
     drv_data->touching = false;
     drv_data->touch_session_fingers = 0;
     drv_data->prev_num_fingers = 0;
-    drv_data->low_speed_damp = false;
     drv_data->three_f_accum_y = 0;
     drv_data->three_f_zoom_armed = false;
     drv_data->last_abs_x = 0;
@@ -1978,7 +1982,6 @@ static int tps43_init(const struct device *dev) {
         .drag_continuation_active = false,                                                           \
         .drag_button_pressed = false,                                                                \
         .last_abs_x = 0,                                                                             \
-        .low_speed_damp = false,                                                                 \
         .three_f_accum_y = 0,                                                                    \
         .three_f_zoom_armed = false,                                                             \
         .last_abs_y = 0,                                                                             \
@@ -2022,7 +2025,7 @@ static int tps43_init(const struct device *dev) {
         .zoom_sensitivity = DT_INST_PROP_OR(inst, zoom_sensitivity, 100),                            \
         .precision_damp = DT_INST_PROP_OR(inst, precision_damp, false),                           \
         .precision_damp_slow_px = DT_INST_PROP_OR(inst, precision_damp_slow_px, 4),               \
-        .precision_damp_release_px = DT_INST_PROP_OR(inst, precision_damp_release_px, 6),         \
+        .precision_damp_release_px = DT_INST_PROP_OR(inst, precision_damp_release_px, 8),         \
         .enable_power_management = DT_INST_PROP_OR(inst, enable_power_management, true),             \
         .idle_sleep = DT_INST_PROP_OR(inst, idle_sleep, false),                                      \
         .filter_settings = DT_INST_PROP_OR(inst, filter_settings, 0x0F),                             \
