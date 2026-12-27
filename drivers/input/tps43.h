@@ -232,6 +232,8 @@ struct tps43_config {
     int16_t precision_damp_slow_px;
     int16_t precision_damp_release_px;
 
+    bool scroll_inertia;   /* kinetic scroll: fling decay after lift */
+
     bool enable_power_management;
     bool idle_sleep;
 
@@ -282,6 +284,7 @@ struct tps43_drv_data {
     struct k_work_delayable touch_release_work;
     struct k_work_delayable reconfigure_work;
     struct k_work_delayable reset_work;
+    struct k_work_delayable scroll_inertia_work;
 
     bool initialized;
     bool drag_active;
@@ -300,6 +303,17 @@ struct tps43_drv_data {
     int16_t three_f_accum_y;   /* 3-finger zoom cumulative vertical travel */
     bool three_f_zoom_armed;   /* gate crossed, emitting wheel notches */
     uint8_t prev_num_fingers;
+
+    /* Kinetic scroll state. vel_axis: 0 = idle/cancelled, 1 = WHEEL,
+     * 2 = HWHEEL; doubling as the animation run flag and the tick's
+     * emit target. vel/frac live only between lift and animation end. */
+    int32_t scroll_vel;        /* release-velocity EMA, Q4 px/report (signed) */
+    int32_t scroll_tick_px;    /* decay state: wheel px per tick, Q4 (signed) */
+    int8_t  scroll_vel_axis;
+    int64_t scroll_vel_ms;     /* uptime of last fed report (freshness gate) */
+    int64_t scroll_stroke_start_ms; /* first scroll feed of the stroke */
+    uint16_t scroll_report_count;   /* scroll feeds since stroke start */
+    int32_t scroll_inertia_frac; /* Q4 wheel-line accumulator while flinging */
 
     bool needs_reconfigure; /* latch: chip reset landed while suspended */
     uint8_t i2c_err_count;  /* consecutive burst-read failures, for log throttle */

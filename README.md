@@ -110,6 +110,7 @@ User-facing behavioral properties (all optional; boolean properties default to o
 | `three-finger-tap` | boolean | off | Three-finger tap = middle click (`INPUT_BTN_2`); without it, multi-finger taps fall back to two-finger-tap behavior. |
 | `press-and-hold` | boolean | off | Hold = continuous left click (drag). |
 | `scroll` | boolean | off | Two-finger dominant-axis scrolling. |
+| `scroll-inertia` | boolean | off | Kinetic scroll: lifting at the end of a fast scroll stroke replays the stroke velocity as a decaying wheel-event stream (20 ms ticks, bounded; direction/axis latched). Slow-stop and pause-then-lift releases never fling. Assumes 1 wheel line = 1 content line on the host. |
 | `zoom` | boolean | off | Pinch-to-zoom, emitted on `INPUT_REL_WHEEL`. |
 | `swipes` | boolean | off | 1-finger directional swipes → `INPUT_BTN_NORTH/SOUTH/EAST/WEST`. |
 | `three-finger-zoom` | boolean | off | 3-finger vertical slide → `INPUT_REL_WHEEL` notches after `three-finger-zoom-gate-px` cumulative travel; horizontal movement does nothing; 3-finger tap unaffected. |

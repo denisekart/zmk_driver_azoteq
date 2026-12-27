@@ -243,6 +243,66 @@ static inline void tps43_slide_stop(struct tps43_drv_data *drv_data) {
     drv_data->slide_active = false;
 }
 
+/*
+ * Kinetic scroll: after the fingers leave the pad at speed, the last
+ * scroll-velocity estimate is replayed as decaying wheel events so the
+ * page keeps traveling and eases to a stop (momentum feel on hosts that
+ * treat the device as a plain HID mouse and add no inertia of their own).
+ */
+#define TPS43_SCROLL_INERTIA_TICK_MS 20
+/* Release-velocity EMA: vel += (in - vel) >> N; alpha=1/2 weights the
+ * final reports, so at lift the estimate is the release speed and a
+ * decelerating stroke ends low (no fling). scroll_vel is Q4 px/report,
+ * keeping sub-pixel resolution at these magnitudes (bias <= 1/16 px). */
+#define TPS43_SCROLL_VEL_EMA_SHIFT 1
+/* Wheel-line accumulator Q4: lines = frac >> SHIFT. */
+#define TPS43_SCROLL_FRAC_SHIFT 4
+/* Per-tick velocity decay on the magnitude (geometric, ~0.94/tick). */
+#define TPS43_SCROLL_DECAY_SHIFT 4
+/* Minimum release speed to fling, in host-wheel px/s. Compared against
+ * the Q4 EMA converted by the measured stroke period, so the threshold
+ * is cadence-independent (px/report thresholds would fling far easier at
+ * the 50 ms idle-touch period than at active cadence). Below this the
+ * stroke was a controlled stop; real trackpads do not momentum-scroll it. */
+#define TPS43_SCROLL_MIN_SPEED_PPS 300
+/* A scroll stroke must have fed velocity this recently before the lift to
+ * fling: a finger that pauses then lifts scrolls nothing (no reports
+ * arrive while the finger rests, so the velocity would be stale). */
+#define TPS43_SCROLL_FLING_FRESH_MS 120
+/* Wheel lines per tick cap: the opening ticks of a hard fling must not
+ * out-run hosts that clamp per-report wheel deltas. Overflow stays in the
+ * accumulator and drains on following ticks. */
+#define TPS43_SCROLL_MAX_LINES_PER_TICK 6
+
+/* Abort any armed/running kinetic-scroll fling and its stroke sampling.
+ * Safe with no lock: only cancel_delayable, plain field stores. */
+static inline void tps43_scroll_inertia_stop(struct tps43_drv_data *drv_data) {
+    k_work_cancel_delayable(&drv_data->scroll_inertia_work);
+    drv_data->scroll_vel = 0;
+    drv_data->scroll_vel_axis = 0;
+    drv_data->scroll_report_count = 0;
+}
+
+/* Feed the scroll velocity estimator from a live scroll report.
+ * `wheel` is the exact signed, inversion-applied value reported to the
+ * host this report, so fling direction and host-visible scroll direction
+ * cannot diverge. Runs only from the work handler (thread context). */
+static inline void tps43_scroll_track_vel(struct tps43_drv_data *drv_data,
+                                          int8_t axis, int16_t wheel) {
+    int64_t now = k_uptime_get();
+    /* First scroll feed of a stroke: anchor the period sampling used to
+     * convert per-report velocity into per-tick emission at launch. */
+    if (drv_data->scroll_report_count == 0) {
+        drv_data->scroll_stroke_start_ms = now;
+    }
+    drv_data->scroll_report_count++;
+    int32_t in_q4 = (int32_t)wheel << TPS43_SCROLL_FRAC_SHIFT;
+    drv_data->scroll_vel +=
+        (in_q4 - drv_data->scroll_vel) >> TPS43_SCROLL_VEL_EMA_SHIFT;
+    drv_data->scroll_vel_axis = axis;
+    drv_data->scroll_vel_ms = now;
+}
+
 /* Tear down the touch session on I2C failure or chip reset: a dangling
  * TOUCH/BTN_0 release lost on the BLE hop pins the central's layer. */
 static void tps43_teardown_session(struct tps43_drv_data *drv_data) {
@@ -250,6 +310,9 @@ static void tps43_teardown_session(struct tps43_drv_data *drv_data) {
 
     /* Auto-slide is drag-scoped: any session teardown ends it. */
     tps43_slide_stop(drv_data);
+    /* Momentum is session-scoped for the same reason: I2C failure or chip
+     * reset mid-fling must not keep a wheel animation running blind. */
+    tps43_scroll_inertia_stop(drv_data);
 
     if (drv_data->touching) {
         tps43_release_touch(dev);
@@ -317,6 +380,7 @@ static int tps43_set_suspend_internal(const struct device *dev, bool suspend, bo
         }
 
         tps43_slide_stop(drv_data);
+        tps43_scroll_inertia_stop(drv_data);
 
         if (drv_data->drag_active || drv_data->drag_continuation_active ||
             drv_data->drag_button_pressed) {
@@ -587,6 +651,70 @@ static void tps43_drag_continuation_timeout(struct k_work *work) {
     k_mutex_unlock(&drv_data->lock);
 }
 
+/**
+ * @brief Inertia tick: decay the latched velocity, emit quantized wheel lines
+ *
+ * Mutex pattern mirrors tps43_slide_work_handler: the tick emits input
+ * events and must interleave cleanly with the event handler's streams.
+ */
+static void tps43_scroll_inertia_work_handler(struct k_work *work) {
+    struct k_work_delayable *dwork = k_work_delayable_from_work(work);
+    struct tps43_drv_data *drv_data =
+        CONTAINER_OF(dwork, struct tps43_drv_data, scroll_inertia_work);
+    const struct device *dev = drv_data->dev;
+
+    if (k_mutex_lock(&drv_data->lock, K_MSEC(100)) != 0) {
+        /* Same 100 ms retry as the other delayable works: no busy spin. */
+        k_work_reschedule(&drv_data->scroll_inertia_work, K_MSEC(100));
+        return;
+    }
+
+    if (drv_data->scroll_vel_axis == 0) {
+        /* Cancelled or already finished between schedule and run. */
+        k_mutex_unlock(&drv_data->lock);
+        return;
+    }
+
+    /* scroll_tick_px: signed wheel px per 20 ms tick in Q4 fixed point,
+     * seeded once at launch from the stroke velocity (rate-converted);
+     * decays here, remainder carried in scroll_inertia_frac. */
+    int32_t v = drv_data->scroll_tick_px;
+    bool neg = v < 0;
+    uint32_t mag = neg ? (uint32_t)-(v) : (uint32_t)v;
+    mag -= mag >> TPS43_SCROLL_DECAY_SHIFT;
+    if (mag < (1u << TPS43_SCROLL_FRAC_SHIFT)) {
+        /* Tail cutoff: mag < 1 px/tick is a fixed point of the shift
+         * decay (mag >> 4 == 0), so without this floor the fling would
+         * crawl forever emitting one line per accumulator refill. Stop
+         * here; the remaining fractional momentum (<1 px) is dropped. */
+        drv_data->scroll_tick_px = 0;
+        drv_data->scroll_vel_axis = 0;
+        drv_data->scroll_inertia_frac = 0;
+        k_mutex_unlock(&drv_data->lock);
+        return;
+    }
+    drv_data->scroll_tick_px = neg ? -(int32_t)mag : (int32_t)mag;
+
+    drv_data->scroll_inertia_frac += (int32_t)mag;
+    int32_t lines = drv_data->scroll_inertia_frac >> TPS43_SCROLL_FRAC_SHIFT;
+    if (lines > TPS43_SCROLL_MAX_LINES_PER_TICK) {
+        lines = TPS43_SCROLL_MAX_LINES_PER_TICK;
+    }
+    if (lines > 0) {
+        drv_data->scroll_inertia_frac -= lines << TPS43_SCROLL_FRAC_SHIFT;
+        int32_t out = neg ? -lines : lines;
+        if (drv_data->scroll_vel_axis == 2) {
+            input_report_rel(dev, INPUT_REL_HWHEEL, (int16_t)out, true, K_FOREVER);
+        } else {
+            input_report_rel(dev, INPUT_REL_WHEEL, (int16_t)out, true, K_FOREVER);
+        }
+    }
+
+    k_work_reschedule(&drv_data->scroll_inertia_work,
+                      K_MSEC(TPS43_SCROLL_INERTIA_TICK_MS));
+    k_mutex_unlock(&drv_data->lock);
+}
+
 static void tps43_reconfigure_work_handler(struct k_work *work) {
     struct k_work_delayable *dwork = k_work_delayable_from_work(work);
     struct tps43_drv_data *drv_data =
@@ -817,6 +945,9 @@ static void tps43_work_handler(struct k_work *work) {
     if (is_touching != drv_data->touching) {
         LOG_DBG("Touch state changed: %s", is_touching ? "down" : "up");
         if (is_touching) {
+            /* A new touch owns the wheel: kill any running fling so its
+             * ticks cannot interleave with the new gesture's events. */
+            tps43_scroll_inertia_stop(drv_data);
             drv_data->touching = true;
             input_report_key(dev, INPUT_BTN_TOUCH, 1, true, K_FOREVER);
         } else {
@@ -867,6 +998,54 @@ static void tps43_work_handler(struct k_work *work) {
             // set zoom flag for processing in tp_movement block
             is_zoom_active = true;
         }
+    }
+
+    /* Kinetic scroll: launch the decay animation when contact ends on a
+     * fresh, fast stroke. Only the 2-finger scroll branch feeds the tracker
+     * (drag and cursor paths never touch it), so a drag release or a plain
+     * pointer flick can never fling; a pause-then-lift fails the freshness
+     * window and scrolls nothing, matching real trackpad behavior. */
+    if (drv_data->prev_num_fingers > 0 && num_fingers == 0 &&
+        drv_data->scroll_vel_axis != 0) {
+        int32_t v = drv_data->scroll_vel; /* signed Q4 px/report (EMA) */
+        int64_t now = k_uptime_get();
+        /* Count >= 2 guarantees a positive elapsed span for the period. */
+        bool fling = (now - drv_data->scroll_vel_ms) <=
+                         TPS43_SCROLL_FLING_FRESH_MS &&
+                     drv_data->scroll_report_count >= 2;
+        int32_t period_ms = 0;
+        if (fling) {
+            period_ms = (int32_t)((now - drv_data->scroll_stroke_start_ms) /
+                                  (drv_data->scroll_report_count - 1));
+            if (period_ms < 10) {
+                period_ms = 10; /* absurd cadence floor: sane conversion */
+            }
+            /* Cadence-independent speed gate: EMA (Q4 px/report) over the
+             * measured mean period, compared in px/s. 32-bit safe:
+             * |vel| fits ~4k wheel px/report here, *125 stays in int32. */
+            uint32_t m = v < 0 ? (uint32_t)-v : (uint32_t)v;
+            fling = m * 125u >=
+                    (uint32_t)TPS43_SCROLL_MIN_SPEED_PPS * (uint32_t)period_ms;
+        }
+        if (fling) {
+            uint32_t m = v < 0 ? (uint32_t)-v : (uint32_t)v;
+            drv_data->scroll_tick_px =
+                (int32_t)((m * (uint32_t)TPS43_SCROLL_INERTIA_TICK_MS +
+                           (uint32_t)period_ms / 2) / (uint32_t)period_ms);
+            if (v < 0) {
+                drv_data->scroll_tick_px = -drv_data->scroll_tick_px;
+            }
+            LOG_DBG("Scroll fling: vel=%d period=%dms axis=%d",
+                    (int)v, (int)period_ms, (int)drv_data->scroll_vel_axis);
+            drv_data->scroll_inertia_frac = 0;
+            k_work_reschedule(&drv_data->scroll_inertia_work,
+                              K_MSEC(TPS43_SCROLL_INERTIA_TICK_MS));
+        }
+        /* The stroke is over either way: velocity and sampling reset now;
+         * the animation, if launched, lives in scroll_tick_px/frac/axis. */
+        drv_data->scroll_vel = 0;
+        drv_data->scroll_vel_axis = fling ? drv_data->scroll_vel_axis : 0;
+        drv_data->scroll_report_count = 0;
     }
 
     /* Release drag lock when contact is lost */
@@ -925,6 +1104,12 @@ static void tps43_work_handler(struct k_work *work) {
                     rel_x = -rel_x;
                 }
                 int16_t wheel = (rel_x * config->scroll_sensitivity) / 100;
+                if (config->scroll_inertia) {
+                    /* Live scroll owns the wheel: preempt any pending tick. */
+                    k_work_cancel_delayable(&drv_data->scroll_inertia_work);
+                    drv_data->scroll_inertia_frac = 0;
+                    tps43_scroll_track_vel(drv_data, 2, wheel);
+                }
                 if (wheel != 0) {
                     LOG_DBG("Scrolling %d horizontally", wheel);
                     input_report_rel(dev, INPUT_REL_HWHEEL, wheel, true, K_FOREVER);
@@ -935,6 +1120,11 @@ static void tps43_work_handler(struct k_work *work) {
                     rel_y = -rel_y;
                 }
                 int16_t wheel = (rel_y * config->scroll_sensitivity) / 100;
+                if (config->scroll_inertia) {
+                    k_work_cancel_delayable(&drv_data->scroll_inertia_work);
+                    drv_data->scroll_inertia_frac = 0;
+                    tps43_scroll_track_vel(drv_data, 1, wheel);
+                }
                 if (wheel != 0) {
                     LOG_DBG("Scrolling %d vertically", wheel);
                     input_report_rel(dev, INPUT_REL_WHEEL, wheel, true, K_FOREVER);
@@ -1026,6 +1216,12 @@ static int tps43_reset_values(const struct device *dev) {
     k_work_cancel_delayable(&drv_data->slide_work);
     drv_data->slide_pending = false;
     drv_data->slide_active = false;
+    k_work_cancel_delayable(&drv_data->scroll_inertia_work);
+    drv_data->scroll_vel = 0;
+    drv_data->scroll_tick_px = 0;
+    drv_data->scroll_vel_axis = 0;
+    drv_data->scroll_inertia_frac = 0;
+    drv_data->scroll_report_count = 0;
 
     if (drv_data->touching) {
         drv_data->touching = false;
@@ -1955,6 +2151,8 @@ static int tps43_init(const struct device *dev) {
     k_work_init_delayable(&drv_data->reconfigure_work, tps43_reconfigure_work_handler);
     k_work_init_delayable(&drv_data->slide_work, tps43_slide_work_handler);
     k_work_init_delayable(&drv_data->reset_work, tps43_reset_work_handler);
+    k_work_init_delayable(&drv_data->scroll_inertia_work,
+                          tps43_scroll_inertia_work_handler);
 
     drv_data->slide_enabled =
         config->drag_continuation_slide && config->drag_continuation;
@@ -2026,6 +2224,7 @@ static int tps43_init(const struct device *dev) {
         .precision_damp = DT_INST_PROP_OR(inst, precision_damp, false),                           \
         .precision_damp_slow_px = DT_INST_PROP_OR(inst, precision_damp_slow_px, 4),               \
         .precision_damp_release_px = DT_INST_PROP_OR(inst, precision_damp_release_px, 8),         \
+        .scroll_inertia = DT_INST_PROP_OR(inst, scroll_inertia, false),                             \
         .enable_power_management = DT_INST_PROP_OR(inst, enable_power_management, true),             \
         .idle_sleep = DT_INST_PROP_OR(inst, idle_sleep, false),                                      \
         .filter_settings = DT_INST_PROP_OR(inst, filter_settings, 0x0F),                             \

@@ -192,6 +192,19 @@ properties:
     required: false
     description: Enable scroll gesture
 
+  scroll-inertia:
+    type: boolean
+    required: false
+    description: >
+      Kinetic (momentum) scrolling: when the fingers lift at the end of a
+      sufficiently fast two-finger scroll stroke, the driver replays the
+      stroke's velocity as a decaying stream of wheel events (20 ms ticks,
+      geometric decay, direction and axis latched from the stroke). A
+      slow-stop or pause-then-lift release never flings. Assumes the host
+      maps one wheel line to one line of content (Windows "lines to
+      scroll" = 1); hosts with larger per-notch settings scale the
+      animation up accordingly. Requires `scroll`.
+
   zoom:
     type: boolean
     required: false
